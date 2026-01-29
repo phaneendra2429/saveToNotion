@@ -1,17 +1,21 @@
 {
     "manifest_version": 3,
     "name": "Save to Notion",
-    "version": "2.9",
+    "version": "3.6",
     "description": "Save current page url and content to Notion Database",
     "permissions": [
         "activeTab",
         "storage",
-        "scripting"
+        "scripting",
+        "sidePanel"
     ],
     "host_permissions": [
         "https://api.notion.com/*"
     ],
     "action": {
         "default_popup": "popup.html"
+    },
+    "side_panel": {
+        "default_path": "popup.html?mode=sidebar"
     }
 }

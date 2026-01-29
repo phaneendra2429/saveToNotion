@@ -1,5 +1,11 @@
 
 document.addEventListener('DOMContentLoaded', async () => {
+    // Detect Sidebar Mode
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('mode') === 'sidebar') {
+        document.body.classList.add('sidebar-mode');
+    }
+
     // --- DOM Elements ---
     const views = {
         settings: document.getElementById('global-settings-view'),
@@ -14,6 +20,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Buttons
     const btns = {
         home: document.getElementById('btn-home'),
+        openSidePanel: document.getElementById('btn-open-sidepanel'),
         globalSettings: document.getElementById('btn-global-settings'),
         saveGlobal: document.getElementById('btn-save-global'),
         cancelGlobal: document.getElementById('btn-cancel-global'),
@@ -68,6 +75,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     await init();
 
     // --- Event Listeners ---
+    if (btns.openSidePanel) {
+        btns.openSidePanel.addEventListener('click', async () => {
+            const windowObj = await chrome.windows.getCurrent();
+            // Open side panel for the current window
+            await chrome.sidePanel.open({ windowId: windowObj.id });
+            window.close();
+        });
+    }
+
     btns.home.addEventListener('click', () => showView('dashboard'));
     btns.globalSettings.addEventListener('click', () => showView('settings'));
     btns.addDb.addEventListener('click', () => { clearAddForm(); showView('addDb'); });
@@ -243,6 +259,22 @@ document.addEventListener('DOMContentLoaded', async () => {
             return 0;
         });
 
+        // Reordering Logic: Sort by existingConfig.visibleIds order if present
+        if (existingConfig && existingConfig.visibleIds) {
+            const orderMap = new Map();
+            existingConfig.visibleIds.forEach((id, index) => orderMap.set(id, index));
+            // Items not in visibleIds (new props) go to end
+            const maxOrder = existingConfig.visibleIds.length;
+
+            sortedEntries.sort((a, b) => {
+                const idA = a[1].id;
+                const idB = b[1].id;
+                const orderA = orderMap.has(idA) ? orderMap.get(idA) : maxOrder + 1;
+                const orderB = orderMap.has(idB) ? orderMap.get(idB) : maxOrder + 1;
+                return orderA - orderB;
+            });
+        }
+
         const visibleSet = new Set(existingConfig?.visibleIds || []);
         const selectorMap = existingConfig?.selectors || {};
 
@@ -263,6 +295,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const div = document.createElement('div');
             div.className = 'field-item';
+            div.draggable = true; // Enable Drag properties
+            div.dataset.propId = id; // Store ID for reordering
+
+            // Drag Events
+            div.addEventListener('dragstart', () => div.classList.add('dragging'));
+            div.addEventListener('dragend', () => div.classList.remove('dragging'));
 
             const header = document.createElement('div');
             header.className = 'field-item-header';
@@ -310,6 +348,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             containers.fieldList.appendChild(div);
         });
 
+        // Add Drag Over Event to Container
+        containers.fieldList.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            const afterElement = getDragAfterElement(containers.fieldList, e.clientY);
+            const draggable = document.querySelector('.dragging');
+            if (afterElement == null) {
+                containers.fieldList.appendChild(draggable);
+            } else {
+                containers.fieldList.insertBefore(draggable, afterElement);
+            }
+        });
+
         containers.configLoading.style.display = 'none';
     }
 
@@ -317,11 +367,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         const visibleIds = [];
         const selectors = {};
 
-        containers.fieldList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-            if (cb.checked) {
+        // Order is determined by DOM order now
+        containers.fieldList.querySelectorAll('.field-item').forEach(item => {
+            const cb = item.querySelector('input[type="checkbox"]');
+            if (cb && cb.checked) {
                 visibleIds.push(cb.value);
-                const parent = cb.closest('.field-item');
-                const selInput = parent.querySelector('.selector-input');
+                const selInput = item.querySelector('.selector-input');
                 if (selInput && selInput.value.trim()) {
                     selectors[cb.value] = selInput.value.trim();
                 }
@@ -406,9 +457,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // Reset Manual Inputs
         inputs.manualContent.value = '';
-        inputs.manualIcon.value = '';
-        inputs.iconPreview.style.display = 'none';
-        inputs.iconPreview.src = '';
+        if (scrapedIcon) {
+            inputs.manualIcon.value = scrapedIcon;
+            inputs.iconPreview.src = scrapedIcon;
+            inputs.iconPreview.style.display = 'block';
+        } else {
+            inputs.manualIcon.value = '';
+            inputs.iconPreview.src = '';
+            inputs.iconPreview.style.display = 'none';
+        }
     }
 
     function renderSaveForm(db, scrapedData) {
@@ -428,7 +485,27 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
 
+        // Render in order of config.visibleIds
+        // Create ID lookup map since db.schema is Name-keyed
+        const idToPropMap = new Map();
         Object.entries(db.schema).forEach(([name, prop]) => {
+            idToPropMap.set(prop.id, { name, prop });
+        });
+
+        // Render in order of config.visibleIds
+        const orderedProps = [];
+        if (db.config.visibleIds) {
+            db.config.visibleIds.forEach(id => {
+                if (idToPropMap.has(id)) {
+                    const { name, prop } = idToPropMap.get(id);
+                    orderedProps.push([name, prop]);
+                }
+            });
+        }
+        // Fallback for any props not in visibleIds (shouldn't happen for visible ones) or if no config
+        // Actually, we ONLY render what is in visibleIds.
+
+        orderedProps.forEach(([name, prop]) => {
             if (!db.config.visibleIds.includes(prop.id)) return;
             if (prop.id === db.config.titlePropId) return;
 
@@ -456,6 +533,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else if (prop.type === 'checkbox') {
                 input = document.createElement('input');
                 input.type = 'checkbox';
+                input.id = inputId;
+            } else if (prop.type === 'date') {
+                input = document.createElement('input');
+                input.type = 'datetime-local';
                 input.id = inputId;
             } else {
                 input = document.createElement('input');
@@ -535,6 +616,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 else if (prop.type === 'multi_select') properties[prop.id] = { multi_select: [{ name: val }] };
                 else if (prop.type === 'relation') properties[prop.id] = { relation: [{ id: val }] };
                 else if (prop.type === 'checkbox') properties[prop.id] = { checkbox: val };
+                else if (prop.type === 'date') {
+                    // Notion expects ISO 8601 with timezone, e.g. "2020-08-12T02:12:33.231Z"
+                    // datetime-local gives "2020-08-12T02:12". We can just format this.
+                    if (val) {
+                        properties[prop.id] = { date: { start: new Date(val).toISOString() } };
+                    }
+                }
                 else if (prop.type === 'url') properties[prop.id] = { url: val };
                 else if (prop.type === 'rich_text') properties[prop.id] = { rich_text: [{ text: { content: val } }] };
             });
@@ -769,5 +857,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     function maskId(id) {
         if (!id || id.length < 8) return id;
         return id.substring(0, 4) + '...' + id.substring(id.length - 4);
+    }
+
+    function getDragAfterElement(container, y) {
+        const draggableElements = [...container.querySelectorAll('.field-item:not(.dragging)')];
+
+        return draggableElements.reduce((closest, child) => {
+            const box = child.getBoundingClientRect();
+            const offset = y - box.top - box.height / 2;
+            if (offset < 0 && offset > closest.offset) {
+                return { offset: offset, element: child };
+            } else {
+                return closest;
+            }
+        }, { offset: Number.NEGATIVE_INFINITY }).element;
     }
 });

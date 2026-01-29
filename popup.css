@@ -1,10 +1,38 @@
+html,
 body {
-  width: 320px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Default: Auto height for Popup */
+  height: auto;
   margin: 0;
-  padding: 16px;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  width: 350px;
+  /* Specific width for Popup */
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   background-color: #f7f7f5;
   color: #37352f;
+}
+
+/* Sidebar Mode Overrides */
+html,
+body.sidebar-mode {
+  height: 100vh;
+  width: 100%;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  box-sizing: border-box;
+  /* Default for Popup: Auto height */
+  height: auto;
+}
+
+body.sidebar-mode #app {
+  height: 100%;
 }
 
 header {
@@ -14,6 +42,11 @@ header {
   margin-bottom: 16px;
   border-bottom: 1px solid #e1e1e1;
   padding-bottom: 8px;
+}
+
+/* Hide Sidebar button IN Sidebar */
+body.sidebar-mode #btn-open-sidepanel {
+  display: none;
 }
 
 .header-actions {
@@ -55,6 +88,18 @@ button {
 #btn-global-settings:hover,
 #btn-home:hover {
   background-color: #efefef;
+}
+
+.view {
+  /* Default View Behavior */
+  display: flex;
+  flex-direction: column;
+  /* height: auto for popup */
+}
+
+body.sidebar-mode .view {
+  flex: 1;
+  overflow-y: auto;
 }
 
 .view.hidden {
@@ -232,22 +277,54 @@ button:disabled {
 }
 
 /* Config List Styling */
+#config-view {
+  /* For Popup: Let it grow naturally or scroll if too big, but usually auto */
+  display: flex;
+  flex-direction: column;
+}
+
+body.sidebar-mode #config-view {
+  overflow-y: hidden;
+}
+
 #field-list {
-  max-height: 200px;
+  /* Default Popup: Fixed max height scroll */
+  max-height: 250px;
   overflow-y: auto;
   border: 1px solid #eee;
   padding: 8px;
   background: #fff;
   border-radius: 4px;
+  min-height: 100px;
+  flex: none;
+  /* Do not grow in popup */
 }
 
+body.sidebar-mode #field-list {
+  flex: 1;
+  /* Grow in sidebar */
+  max-height: none;
+}
+
+/* Field Item refactored for Header + Selector */
 .field-item {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   margin-bottom: 6px;
+  background: #fff;
+  border-radius: 4px;
+  padding: 4px;
+  border: 1px solid transparent;
+  /* Placeholder for drag border */
 }
 
-.field-item input {
+.field-item-header {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.field-item input[type="checkbox"] {
   width: auto;
   margin-right: 8px;
 }
@@ -263,4 +340,39 @@ button:disabled {
   background: #f0f0f0;
   padding: 2px 4px;
   border-radius: 3px;
+}
+
+.selector-input-container {
+  display: none;
+  margin-top: 4px;
+  margin-left: 20px;
+  /* Indent below label */
+}
+
+.selector-input-container.visible {
+  display: block;
+}
+
+.selector-input {
+  width: 100%;
+  font-size: 12px;
+  padding: 4px;
+  border: 1px solid #eee;
+  border-radius: 3px;
+  color: #555;
+}
+
+/* Drag and Drop Styles */
+.field-item[draggable="true"] {
+  cursor: grab;
+}
+
+.field-item[draggable="true"]:hover {
+  background: #fafafa;
+}
+
+.field-item.dragging {
+  opacity: 0.5;
+  background: #f0f0f0;
+  border: 1px dashed #bbb;
 }
