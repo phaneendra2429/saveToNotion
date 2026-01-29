@@ -31,19 +31,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         newDbName: document.getElementById('new-db-name'),
         mapUrl: document.getElementById('map-url'),
         title: document.getElementById('page-title'),
-        includeSelection: document.getElementById('include-selection')
+        includeSelection: document.getElementById('include-selection'),
+        configIconSelector: document.getElementById('config-icon-selector'),
+        configIconSelector: document.getElementById('config-icon-selector'),
+        manualContent: document.getElementById('manual-content'),
+        manualIcon: document.getElementById('manual-icon'),
+        iconPreview: document.getElementById('icon-preview')
     };
 
     const containers = {
         dbList: document.getElementById('db-list'),
         fieldList: document.getElementById('field-list'),
         properties: document.getElementById('properties-container'),
-        // Statuses
-        globalStatus: document.getElementById('global-status'),
-        dashboardStatus: document.getElementById('dashboard-status'),
-        addStatus: document.getElementById('add-status'),
-        configStatus: document.getElementById('config-status'),
-        saveStatus: document.getElementById('save-status'),
+        status: {
+            global: document.getElementById('global-status'),
+            dash: document.getElementById('dashboard-status'),
+            add: document.getElementById('add-status'),
+            config: document.getElementById('config-status'),
+            save: document.getElementById('save-status')
+        },
         configLoading: document.getElementById('config-loading'),
         configDbName: document.getElementById('config-db-name')
     };
@@ -51,11 +57,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     // --- State ---
     let state = {
         notionToken: '',
-        databases: [] // { id, name, schema, config: { visibleIds, urlPropId, titlePropId } }
+        databases: [] // { id, name, schema, config: { visibleIds, urlPropId, titlePropId, selectors: {}, iconSelector: '' } }
     };
 
-    let tempDbState = null; // Used during "Add DB" flow
-    let activeDbIndex = -1; // Used during "Save" flow
+    let tempDbState = null;
+    let activeDbIndex = -1;
+    let isEditingConfig = false;
 
     // --- Initialization ---
     await init();
@@ -63,74 +70,48 @@ document.addEventListener('DOMContentLoaded', async () => {
     // --- Event Listeners ---
     btns.home.addEventListener('click', () => showView('dashboard'));
     btns.globalSettings.addEventListener('click', () => showView('settings'));
-    btns.addDb.addEventListener('click', () => {
-        clearAddForm();
-        showView('addDb');
-    });
+    btns.addDb.addEventListener('click', () => { clearAddForm(); showView('addDb'); });
 
-    // Global Settings
     btns.saveGlobal.addEventListener('click', handleSaveGlobal);
-    btns.cancelGlobal.addEventListener('click', () => {
-        if (state.notionToken) showView('dashboard');
-    });
+    btns.cancelGlobal.addEventListener('click', () => { if (state.notionToken) showView('dashboard'); });
 
-    // Add DB
     btns.validateDb.addEventListener('click', handleValidateDb);
     btns.cancelAdd.addEventListener('click', () => showView('dashboard'));
 
-    // Config
     btns.saveConfig.addEventListener('click', handleSaveConfig);
-
-    // Save Page
+    btns.saveConfig.addEventListener('click', handleSaveConfig);
     btns.savePage.addEventListener('click', handleSavePage);
 
+    // Icon Preview Listener
+    inputs.manualIcon.addEventListener('input', () => {
+        const url = inputs.manualIcon.value.trim();
+        if (url) {
+            inputs.iconPreview.src = url;
+            inputs.iconPreview.style.display = 'block';
+        } else {
+            inputs.iconPreview.style.display = 'none';
+        }
+    });
 
     // --- Logic ---
 
     async function init() {
-        const data = await chrome.storage.sync.get(['notionToken', 'databaseId', 'config', 'schema', 'databases']);
-
-        // Migration: If we have old single-DB data but no list yet
-        if (data.databaseId && data.config && (!data.databases || data.databases.length === 0)) {
-            const legacyDb = {
-                id: data.databaseId,
-                name: 'My Database', // Default name
-                schema: data.schema,
-                config: data.config
-            };
-            state.notionToken = data.notionToken;
-            state.databases = [legacyDb];
-
-            // Clean up old
-            await chrome.storage.sync.remove(['databaseId', 'config', 'schema']);
-            await chrome.storage.sync.set({ databases: state.databases });
-        } else {
-            state.notionToken = data.notionToken || '';
-            state.databases = data.databases || [];
-        }
-
+        // Switch to local storage for larger capacity (schemas can be big)
+        const data = await chrome.storage.local.get(['notionToken', 'databases']);
+        state.notionToken = data.notionToken || '';
+        state.databases = data.databases || [];
         inputs.token.value = state.notionToken;
 
-        if (!state.notionToken) {
-            showView('settings');
-        } else if (state.databases.length === 0) {
-            // Token exists but no databases, encourage adding one
-            showView('dashboard');
-        } else {
-            showView('dashboard');
-        }
+        if (!state.notionToken) showView('settings');
+        else showView('dashboard');
     }
 
     function showView(viewName) {
-        // Hide all
         Object.values(views).forEach(el => el.classList.add('hidden'));
-
-        // Show target
         views[viewName].classList.remove('hidden');
 
-        // Navigation State
         if (viewName === 'settings' && !state.notionToken) {
-            btns.home.classList.add('hidden'); // Cant go home if no token
+            btns.home.classList.add('hidden');
             btns.cancelGlobal.classList.add('hidden');
         } else {
             btns.home.classList.remove('hidden');
@@ -138,12 +119,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         if (viewName === 'dashboard') {
-            btns.home.classList.add('hidden'); // Already home
+            btns.home.classList.add('hidden');
             renderDashboard();
-        }
-
-        if (viewName === 'addDb') {
-            inputs.newDbId.focus();
         }
     }
 
@@ -161,7 +138,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             const div = document.createElement('div');
             div.className = 'db-item';
             div.onclick = (e) => {
-                // Ignore clicks on actions
                 if (e.target.closest('.db-item-actions')) return;
                 openSaveForm(index);
             };
@@ -172,19 +148,28 @@ document.addEventListener('DOMContentLoaded', async () => {
             const actions = document.createElement('div');
             actions.className = 'db-item-actions';
 
+            const btnConfig = document.createElement('button');
+            btnConfig.textContent = '⚙️';
+            btnConfig.title = 'Configure Fields';
+            btnConfig.style.fontSize = '12px';
+            btnConfig.onclick = (e) => {
+                e.stopPropagation();
+                openConfigForExisting(index);
+            };
+
             const btnDel = document.createElement('button');
             btnDel.className = 'btn-delete-db';
             btnDel.textContent = '🗑️';
-            btnDel.title = 'Remove Database';
             btnDel.onclick = async (e) => {
                 e.stopPropagation();
                 if (confirm(`Remove "${db.name}"?`)) {
                     state.databases.splice(index, 1);
-                    await chrome.storage.sync.set({ databases: state.databases });
+                    await chrome.storage.local.set({ databases: state.databases });
                     renderDashboard();
                 }
             };
 
+            actions.appendChild(btnConfig);
             actions.appendChild(btnDel);
             div.appendChild(info);
             div.appendChild(actions);
@@ -195,12 +180,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // --- Global Settings ---
     async function handleSaveGlobal() {
         const t = inputs.token.value.trim();
-        if (!t) {
-            showStatus(containers.globalStatus, 'Token is required', 'error');
-            return;
-        }
+        if (!t) return;
         state.notionToken = t;
-        await chrome.storage.sync.set({ notionToken: t });
+        await chrome.storage.local.set({ notionToken: t });
         showView('dashboard');
     }
 
@@ -208,52 +190,50 @@ document.addEventListener('DOMContentLoaded', async () => {
     function clearAddForm() {
         inputs.newDbId.value = '';
         inputs.newDbName.value = '';
-        showStatus(containers.addStatus, '');
+        containers.status.add.textContent = '';
     }
 
     async function handleValidateDb() {
         const id = inputs.newDbId.value.trim();
         const name = inputs.newDbName.value.trim();
-
-        if (!id) {
-            showStatus(containers.addStatus, 'Database ID is required', 'error');
-            return;
-        }
+        if (!id) return;
 
         btns.validateDb.disabled = true;
-        btns.validateDb.textContent = 'Verifying...';
-        showStatus(containers.addStatus, '');
-
         try {
-            const schema = await fetchDatabaseSchema(state.notionToken, id);
-
-            // Temporary state for config view
-            tempDbState = {
-                id: id,
-                name: name || 'Notion Database',
-                schema: schema
-            };
-
+            const { properties, dataSourceId } = await fetchDatabaseSchema(state.notionToken, id);
+            if (!properties || Object.keys(properties).length === 0) {
+                throw new Error('No properties found. Check permissions or ID.');
+            }
+            tempDbState = { id, name: name || 'Notion Database', schema: properties, dataSourceId };
+            isEditingConfig = false;
             btns.validateDb.disabled = false;
-            btns.validateDb.textContent = 'Next: Configure Fields';
-
-            showConfigViewForNew();
-
+            showConfigView(tempDbState.schema, true);
         } catch (e) {
             btns.validateDb.disabled = false;
-            btns.validateDb.textContent = 'Next: Configure Fields';
-            showStatus(containers.addStatus, 'Error: Could not access database. Check Token/ID.', 'error');
+            containers.status.add.textContent = `Error: ${e.message}`;
+            containers.status.add.className = 'status error';
         }
+    }
+
+    function openConfigForExisting(index) {
+        tempDbState = { ...state.databases[index] };
+        activeDbIndex = index;
+        isEditingConfig = true;
+        showConfigView(tempDbState.schema, false);
     }
 
     // --- Configuration ---
-    function showConfigViewForNew() {
+    function showConfigView(properties, isNew) {
         showView('config');
         containers.configDbName.textContent = `Config: ${tempDbState.name}`;
-        renderConfigList(tempDbState.schema);
+
+        // Icon Selector
+        inputs.configIconSelector.value = (!isNew && tempDbState.config?.iconSelector) ? tempDbState.config.iconSelector : '';
+
+        renderConfigList(properties, isNew ? null : tempDbState.config);
     }
 
-    function renderConfigList(properties) {
+    function renderConfigList(properties, existingConfig) {
         containers.fieldList.innerHTML = '';
         inputs.mapUrl.innerHTML = '<option value="">(None)</option>';
 
@@ -263,6 +243,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             return 0;
         });
 
+        const visibleSet = new Set(existingConfig?.visibleIds || []);
+        const selectorMap = existingConfig?.selectors || {};
+
         sortedEntries.forEach(([name, prop]) => {
             const id = prop.id;
             const type = prop.type;
@@ -271,7 +254,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const opt = document.createElement('option');
                 opt.value = id;
                 opt.textContent = name;
-                if (type === 'url') opt.selected = true;
+                if (existingConfig?.urlPropId === id) opt.selected = true;
+                else if (!existingConfig && type === 'url') opt.selected = true;
                 inputs.mapUrl.appendChild(opt);
             }
 
@@ -280,20 +264,49 @@ document.addEventListener('DOMContentLoaded', async () => {
             const div = document.createElement('div');
             div.className = 'field-item';
 
+            const header = document.createElement('div');
+            header.className = 'field-item-header';
+
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
             checkbox.value = id;
             checkbox.id = `chk-${id}`;
-            checkbox.checked = true;
+            checkbox.checked = existingConfig ? visibleSet.has(id) : true;
+
+            checkbox.onchange = () => {
+                const selContainer = div.querySelector('.selector-input-container');
+                if (selContainer) {
+                    if (checkbox.checked) selContainer.classList.add('visible');
+                    else selContainer.classList.remove('visible');
+                }
+            };
 
             const label = document.createElement('label');
             label.htmlFor = `chk-${id}`;
-            label.style.display = 'flex';
-            label.width = '100%';
             label.innerHTML = `<span>${name}</span><span class="type-badge">${type}</span>`;
 
-            div.appendChild(checkbox);
-            div.appendChild(label);
+            header.appendChild(checkbox);
+            header.appendChild(label);
+            div.appendChild(header);
+
+            // Selector Input support: Text, Title, URL, Number, Email, Phone, Relation (maybe?)
+            // Supporting selectors for most fields makes sense if we extract text
+            if (true) { // All visible fields get a selector option per request
+                const selContainer = document.createElement('div');
+                selContainer.className = 'selector-input-container';
+                if (checkbox.checked) selContainer.classList.add('visible');
+
+                const selInput = document.createElement('input');
+                selInput.type = 'text';
+                selInput.className = 'selector-input';
+                selInput.placeholder = 'CSS Selector (Optional)';
+                selInput.dataset.propId = id;
+                selInput.value = selectorMap[id] || '';
+
+                selContainer.appendChild(selInput);
+                div.appendChild(selContainer);
+            }
+
             containers.fieldList.appendChild(div);
         });
 
@@ -301,49 +314,118 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function handleSaveConfig() {
-        // Collect config
         const visibleIds = [];
+        const selectors = {};
+
         containers.fieldList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-            if (cb.checked) visibleIds.push(cb.value);
+            if (cb.checked) {
+                visibleIds.push(cb.value);
+                const parent = cb.closest('.field-item');
+                const selInput = parent.querySelector('.selector-input');
+                if (selInput && selInput.value.trim()) {
+                    selectors[cb.value] = selInput.value.trim();
+                }
+            }
         });
 
         const urlPropId = inputs.mapUrl.value;
+        const iconSelector = inputs.configIconSelector.value.trim();
         const titleEntry = Object.entries(tempDbState.schema).find(([_, p]) => p.type === 'title');
         const titlePropId = titleEntry ? titleEntry[1].id : null;
 
-        const config = { visibleIds, urlPropId, titlePropId };
+        const config = { visibleIds, urlPropId, titlePropId, selectors, iconSelector };
 
-        // Finalize DB Object
         const newDb = {
             id: tempDbState.id,
             name: tempDbState.name,
-            schema: tempDbState.schema, // Cache schema
+            schema: tempDbState.schema,
+            dataSourceId: tempDbState.dataSourceId, // Persist dataSourceId
             config: config
         };
 
-        // Add to state
-        state.databases.push(newDb);
-        await chrome.storage.sync.set({ databases: state.databases });
+        if (isEditingConfig) {
+            state.databases[activeDbIndex] = newDb;
+        } else {
+            state.databases.push(newDb);
+        }
 
-        tempDbState = null;
-        showView('dashboard');
+        try {
+            await chrome.storage.local.set({ databases: state.databases });
+
+            // UX: Show success and wait
+            containers.status.config.textContent = 'Configuration Saved!';
+            containers.status.config.className = 'status success';
+            setTimeout(() => {
+                containers.status.config.textContent = '';
+                containers.status.config.className = 'status';
+                tempDbState = null;
+                showView('dashboard');
+            }, 2000);
+
+        } catch (e) {
+            console.error("Storage error:", e);
+            containers.status.config.textContent = 'Error saving: ' + e.message;
+            containers.status.config.className = 'status error';
+        }
     }
 
     // --- Save Page ---
-    function openSaveForm(index) {
+    async function openSaveForm(index) {
         activeDbIndex = index;
         const db = state.databases[index];
-        headerTitle.textContent = `Save to ${db.name}`;
+        headerTitle.textContent = `Save: ${db.name}`;
 
         showView('save');
-        renderSaveForm(db);
+        containers.properties.innerHTML = '<p class="loading-text">Loading...</p>';
+
+        // 1. Run Scraper (Page text & Icon)
+        let scrapedData = {};
+        let scrapedIcon = null;
+
+        try {
+            const selectors = { ...db.config.selectors };
+            // Special key for icon
+            if (db.config.iconSelector) selectors['__icon__'] = db.config.iconSelector;
+
+            const rawScraped = await runScraper(selectors);
+
+            if (rawScraped['__icon__']) {
+                scrapedIcon = rawScraped['__icon__'];
+                delete rawScraped['__icon__'];
+            }
+            scrapedData = rawScraped;
+        } catch (e) { console.error("Scraper error", e); }
+
+        renderSaveForm(db, scrapedData);
+
+        // 2. Fetch Relations if needed
+        await populateRelations(db);
+
+        // 3. Store Scraped Icon for save step
+        state.currentScrapedIcon = scrapedIcon;
+
+        // Reset Manual Inputs
+        inputs.manualContent.value = '';
+        inputs.manualIcon.value = '';
+        inputs.iconPreview.style.display = 'none';
+        inputs.iconPreview.src = '';
     }
 
-    function renderSaveForm(db) {
+    function renderSaveForm(db, scrapedData) {
         containers.properties.innerHTML = '';
 
+        // Title Logic: Scraped (if selector existed & found) > Tab Title
+        // Note: db.config.selectors[titlePropId] check ensures we only prioritize if user INTENDED to scrape title
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-            if (tabs[0]) inputs.title.value = tabs[0].title;
+            const tab = tabs[0];
+            const titleId = db.config.titlePropId;
+            const hasTitleSelector = db.config.selectors?.[titleId];
+
+            if (hasTitleSelector && scrapedData[titleId]) {
+                inputs.title.value = scrapedData[titleId];
+            } else {
+                inputs.title.value = tab ? tab.title : '';
+            }
         });
 
         Object.entries(db.schema).forEach(([name, prop]) => {
@@ -356,6 +438,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             let input;
             const inputId = `input-${prop.id}`;
+            const scrapedVal = scrapedData[prop.id] || '';
 
             if (prop.type === 'select' || prop.type === 'multi_select') {
                 input = document.createElement('select');
@@ -364,6 +447,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 (prop.select || prop.multi_select).options.forEach(o => {
                     input.add(new Option(o.name, o.name));
                 });
+                if (scrapedVal) input.value = scrapedVal; // Try auto-select if text matches
+            } else if (prop.type === 'relation') {
+                input = document.createElement('select');
+                input.id = inputId;
+                input.dataset.relationDb = prop.relation.database_id; // For fetching
+                input.innerHTML = `<option value="">Loading items...</option>`;
             } else if (prop.type === 'checkbox') {
                 input = document.createElement('input');
                 input.type = 'checkbox';
@@ -372,9 +461,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 input = document.createElement('input');
                 input.type = 'text';
                 input.id = inputId;
+                input.value = scrapedVal; // Auto-fill scraped
 
-                // Auto-fill URL mapping
-                if (prop.id === db.config.urlPropId) {
+                // Fallback: URL mapping if no scraped value
+                if (!input.value && prop.id === db.config.urlPropId) {
                     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
                         if (tabs[0]) input.value = tabs[0].url;
                     });
@@ -386,13 +476,38 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
+    async function populateRelations(db) {
+        // Find all relation inputs
+        const relInputs = containers.properties.querySelectorAll('select[data-relation-db]');
+        if (relInputs.length === 0) return;
+
+        for (const input of relInputs) {
+            const relDbId = input.dataset.relationDb;
+            try {
+                // Resolve relation DB ID to Data Source ID (no stored dataSourceId for relations usually, so fetch)
+                const pages = await fetchDatabasePages(state.notionToken, relDbId);
+                input.innerHTML = `<option value="">Select...</option>`;
+                pages.forEach(p => {
+                    // Try to find title
+                    const titleProp = Object.values(p.properties).find(p => p.type === 'title');
+                    const title = titleProp?.title[0]?.plain_text || 'Untitled';
+                    input.add(new Option(title, p.id));
+                });
+            } catch (e) {
+                input.innerHTML = `<option value="">Error loading items</option>`;
+                console.error(e);
+            }
+        }
+    }
+
     async function handleSavePage() {
         if (activeDbIndex === -1) return;
         const db = state.databases[activeDbIndex];
 
         btns.savePage.disabled = true;
         btns.savePage.textContent = 'Saving...';
-        showStatus(containers.saveStatus, '');
+        containers.status.save.textContent = '';
+        containers.status.save.className = 'status';
 
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -418,58 +533,222 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (prop.type === 'select') properties[prop.id] = { select: { name: val } };
                 else if (prop.type === 'multi_select') properties[prop.id] = { multi_select: [{ name: val }] };
+                else if (prop.type === 'relation') properties[prop.id] = { relation: [{ id: val }] };
                 else if (prop.type === 'checkbox') properties[prop.id] = { checkbox: val };
                 else if (prop.type === 'url') properties[prop.id] = { url: val };
                 else if (prop.type === 'rich_text') properties[prop.id] = { rich_text: [{ text: { content: val } }] };
             });
 
-            // Content
-            let children = [];
-            if (inputs.includeSelection.checked) {
-                const sel = await getSelectionFromTab(tab.id);
-                if (sel) {
-                    children.push({
+            const children = [];
+
+            // Helper to chunk text
+            const createParagraphBlocks = (text) => {
+                if (!text) return [];
+                const blocks = [];
+                const MAX_LEN = 2000;
+
+                for (let i = 0; i < text.length; i += MAX_LEN) {
+                    const chunk = text.substring(i, i + MAX_LEN);
+                    blocks.push({
                         object: 'block',
                         type: 'paragraph',
-                        paragraph: { rich_text: [{ type: 'text', text: { content: sel } }] }
+                        paragraph: { rich_text: [{ type: 'text', text: { content: chunk } }] }
                     });
                 }
+                return blocks;
+            };
+
+            if (inputs.includeSelection.checked) {
+                const sel = await getSelectionFromTab(tab.id);
+                if (sel) children.push(...createParagraphBlocks(sel));
             }
-            // Add URL block if not mapped? Optional.
+
+            // Manual Content
+            const manualText = inputs.manualContent.value.trim();
+            if (manualText) {
+                children.push(...createParagraphBlocks(manualText));
+            }
+
+            // Icon Strategy: Manual URL > Scraped > Tab Favicon
+            let iconPayload = undefined;
+            const manualIconUrl = inputs.manualIcon.value.trim();
+
+            if (manualIconUrl) {
+                iconPayload = { type: 'external', external: { url: manualIconUrl } };
+            } else if (state.currentScrapedIcon) {
+                iconPayload = { type: 'external', external: { url: state.currentScrapedIcon } };
+            } else if (tab.favIconUrl) {
+                iconPayload = { type: 'external', external: { url: tab.favIconUrl } };
+            }
+
+            // Lazy Migration: Ensure we have dataSourceId
+            if (!db.dataSourceId) {
+                console.log("Migrating to data_source_id...");
+                db.dataSourceId = await getDataSourceId(state.notionToken, db.id);
+                // Save updated DB config
+                state.databases[activeDbIndex] = db;
+                await chrome.storage.local.set({ databases: state.databases });
+            }
 
             await saveToNotionAPI(state.notionToken, {
-                parent: { database_id: db.id },
-                icon: tab.favIconUrl ? { type: 'external', external: { url: tab.favIconUrl } } : undefined,
+                parent: { data_source_id: db.dataSourceId },
+                icon: iconPayload,
                 properties,
                 children: children.length ? children : undefined
             });
 
-            showStatus(containers.saveStatus, 'Saved!', 'success');
+            containers.status.save.textContent = 'Saved!';
+            containers.status.save.className = 'status success';
             setTimeout(() => window.close(), 1500);
 
         } catch (e) {
             console.error(e);
-            showStatus(containers.saveStatus, `Error: ${e.message}`, 'error');
+            containers.status.save.textContent = `Error: ${e.message}`;
+            containers.status.save.className = 'status error';
             btns.savePage.disabled = false;
             btns.savePage.textContent = 'Save to Notion';
         }
     }
 
     // --- Helpers ---
-    async function fetchDatabaseSchema(token, dbId) {
+    async function runScraper(selectors) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const results = await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: (selectorMap) => {
+                const data = {};
+                for (const [key, sel] of Object.entries(selectorMap)) {
+                    if (!sel) continue;
+                    try {
+                        const el = document.querySelector(sel);
+                        if (el) {
+                            if (key === '__icon__' && el.tagName === 'IMG') {
+                                data[key] = el.src;
+                            } else if (key === '__icon__') {
+                                // Fallback if user selected non-img for icon? src or href?
+                                data[key] = el.getAttribute('src') || el.getAttribute('href');
+                            } else {
+                                data[key] = el.innerText.trim();
+                            }
+                        }
+                    } catch (e) { }
+                }
+                return data;
+            },
+            args: [selectors]
+        });
+        return results[0]?.result || {};
+    }
+
+    async function getDataSourceId(token, dbId) {
         const res = await fetch(`https://api.notion.com/v1/databases/${dbId}`, {
             method: 'GET',
-            headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2022-06-28' }
+            headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2025-09-03' }
         });
         if (!res.ok) throw new Error(`API Error ${res.status}`);
         const data = await res.json();
-        return data.properties;
+        if (data.data_sources && data.data_sources.length > 0) {
+            return data.data_sources[0].id;
+        }
+        throw new Error('No Data Source ID found for this Database');
+    }
+
+    async function fetchDatabaseSchema(token, id) {
+        let targetDataSourceId = id; // Default to assuming input is DS ID if DB fetch fails
+
+        // Strategy 1: Try as Database ID (standard)
+        try {
+            const res = await fetch(`https://api.notion.com/v1/databases/${id}`, {
+                method: 'GET',
+                headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2025-09-03' }
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                const dsId = data.data_sources?.[0]?.id;
+
+                // If properties exist, we are good
+                if (data.properties && Object.keys(data.properties).length > 0) {
+                    return {
+                        properties: data.properties,
+                        dataSourceId: dsId || id
+                    };
+                }
+
+                // If no properties (maybe restricted view?), but we found a Data Source ID,
+                // we should try fetching that Data Source directly.
+                if (dsId) {
+                    console.log(`Database fetch ok but no properties. Found DS ID: ${dsId}. Switching to DS endpoint.`);
+                    targetDataSourceId = dsId;
+                }
+            } else {
+                console.log(`Database fetch failed (${res.status}), trying as Data Source ID...`);
+            }
+        } catch (e) {
+            console.warn("Database fetch error:", e);
+        }
+
+        // Strategy 2: Fetch Data Source (using either input ID or discovered ID)
+        console.log(`Fetching properties from Data Source: ${targetDataSourceId}`);
+        const res = await fetch(`https://api.notion.com/v1/data_sources/${targetDataSourceId}`, {
+            method: 'GET',
+            headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2025-09-03' }
+        });
+
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({ message: res.statusText }));
+            throw new Error(`API (${res.status}): ${err.message || 'Unknown error'}`);
+        }
+
+        const data = await res.json();
+        if (!data.properties || Object.keys(data.properties).length === 0) {
+            console.warn("Data Source response has no properties:", data);
+            throw new Error('Retrieved Data Source has no properties. Ensure the integration has access.');
+        }
+
+        return { properties: data.properties, dataSourceId: targetDataSourceId };
+    }
+
+    // New: Fetch pages for relations
+    async function fetchDatabasePages(token, dbIdOrDataSourceId) {
+        // We might be passed a dbId (from relation config) or a dataSourceId.
+        // Try to assume it's a dataSourceId if it looks like one? 
+        // Actually, for relations, we have the relation's database_id.
+        // We need to resolve it.
+        // Best effort: try to fetch as data source query? No, standard is to resolve first.
+
+        let dsId = dbIdOrDataSourceId;
+        // Simple heuristic: newer IDs might look different?
+        // Safest is to just call getDataSourceId. If it fails (maybe it IS a datasource id?), we catch.
+        // However, to avoid double fetching, we can try to rely on context.
+        // But here we only have the ID.
+        // Let's resolve it.
+        try {
+            dsId = await getDataSourceId(token, dbIdOrDataSourceId);
+        } catch (e) {
+            // If it failed, maybe it WAS a data source ID? or just invalid.
+            // Let's proceed with original ID if resolution failed, hoping it might work or let error bubble from query.
+            console.warn("Could not resolve as DB ID, trying as Data Source ID or proceeding", e);
+        }
+
+        const res = await fetch(`https://api.notion.com/v1/data_sources/${dsId}/query`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${token}`,
+                'Notion-Version': '2025-09-03',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ page_size: 25 })
+        });
+        if (!res.ok) throw new Error(`API Error ${res.status}`);
+        const data = await res.json();
+        return data.results;
     }
 
     async function saveToNotionAPI(token, body) {
         const res = await fetch('https://api.notion.com/v1/pages', {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' },
+            headers: { 'Authorization': `Bearer ${token}`, 'Notion-Version': '2025-09-03', 'Content-Type': 'application/json' },
             body: JSON.stringify(body)
         });
         if (!res.ok) {
@@ -485,11 +764,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             func: () => window.getSelection().toString()
         });
         return res[0]?.result || '';
-    }
-
-    function showStatus(el, msg, type = 'info') {
-        el.textContent = msg;
-        el.className = 'status ' + type;
     }
 
     function maskId(id) {
