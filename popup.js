@@ -126,6 +126,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         Object.values(views).forEach(el => el.classList.add('hidden'));
         views[viewName].classList.remove('hidden');
 
+        // Close any open custom dropdowns
+        document.querySelectorAll('.select-dropdown.open').forEach(el => el.classList.remove('open'));
+
         if (viewName === 'settings' && !state.notionToken) {
             btns.home.classList.add('hidden');
             btns.cancelGlobal.classList.add('hidden');
@@ -427,11 +430,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         headerTitle.textContent = `Save: ${db.name}`;
 
         showView('save');
+        showView('save');
         containers.properties.innerHTML = '<p class="loading-text">Loading...</p>';
 
-        // 1. Run Scraper (Page text & Icon)
-        let scrapedData = {};
-        let scrapedIcon = null;
+        // Reset Button State
+        btns.savePage.disabled = false;
+        btns.savePage.textContent = 'Save to Notion';
+        containers.status.save.textContent = '';
+        containers.status.save.className = 'status';
+
+        // Clear previous values explicitly
+        inputs.title.value = '';
+        inputs.manualContent.value = '';
+        inputs.manualIcon.value = '';
+        inputs.iconPreview.style.display = 'none';
 
         try {
             const selectors = { ...db.config.selectors };
@@ -518,26 +530,73 @@ document.addEventListener('DOMContentLoaded', async () => {
             const scrapedVal = scrapedData[prop.id] || '';
 
             if (prop.type === 'select' || prop.type === 'multi_select') {
-                input = document.createElement('select');
-                input.id = inputId;
-                input.innerHTML = `<option value="">Select...</option>`;
-                (prop.select || prop.multi_select).options.forEach(o => {
-                    input.add(new Option(o.name, o.name));
+                const isMulti = prop.type === 'multi_select';
+                const options = (prop.select || prop.multi_select).options.map(o => ({
+                    label: o.name,
+                    value: o.name,
+                    color: o.color
+                }));
+                // Create container for custom select
+                const container = document.createElement('div');
+                div.appendChild(container);
+
+                // Initial value
+                let initial = scrapedVal;
+                // If multi-select, try to handle if scrapedVal is single string or array? 
+                // Scraper currently returns single string usually. 
+                // If creating completely new custom select, we handle initial validation in helper.
+
+                createCustomSelect({
+                    container: container,
+                    inputId: inputId,
+                    options: options,
+                    isMulti: isMulti,
+                    allowCreate: true, // Allow creating new tags
+                    initialValue: initial
                 });
-                if (scrapedVal) input.value = scrapedVal; // Try auto-select if text matches
             } else if (prop.type === 'relation') {
-                input = document.createElement('select');
-                input.id = inputId;
-                input.dataset.relationDb = prop.relation.database_id; // For fetching
-                input.innerHTML = `<option value="">Loading items...</option>`;
+                // Placeholder for relation, will be populated later
+                const container = document.createElement('div');
+                container.id = `container-${inputId}`; // Helper ID to find it later
+                container.dataset.relationDb = prop.relation.database_id;
+                container.innerHTML = `<div class="select-trigger" style="color:#777">Loading items...</div>`;
+                div.appendChild(container);
             } else if (prop.type === 'checkbox') {
                 input = document.createElement('input');
                 input.type = 'checkbox';
                 input.id = inputId;
             } else if (prop.type === 'date') {
+                const dateContainer = document.createElement('div');
+                dateContainer.style.display = 'flex';
+                dateContainer.style.gap = '8px';
+
                 input = document.createElement('input');
                 input.type = 'datetime-local';
                 input.id = inputId;
+                input.style.flex = '1';
+
+                const btnToday = document.createElement('button');
+                btnToday.textContent = 'Today';
+                btnToday.type = 'button'; // Prevent form submission
+                btnToday.className = 'secondary-btn';
+                btnToday.style.marginTop = '0'; // Override generic margin
+                btnToday.style.width = 'auto';
+                btnToday.style.padding = '6px 10px';
+                btnToday.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const now = new Date();
+                    // Local time adjustment manually to match YYYY-MM-DDTHH:mm
+                    const offset = now.getTimezoneOffset() * 60000;
+                    const localIso = new Date(now.getTime() - offset).toISOString().slice(0, 16);
+                    input.value = localIso;
+                };
+
+                dateContainer.appendChild(input);
+                dateContainer.appendChild(btnToday);
+                div.appendChild(dateContainer);
+                // We appended container, so we skip standard append below
+                input = null;
             } else {
                 input = document.createElement('input');
                 input.type = 'text';
@@ -552,30 +611,53 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
-            div.appendChild(input);
+            if (input) div.appendChild(input);
             containers.properties.appendChild(div);
         });
     }
 
     async function populateRelations(db) {
-        // Find all relation inputs
-        const relInputs = containers.properties.querySelectorAll('select[data-relation-db]');
-        if (relInputs.length === 0) return;
+        // Find all relation containers we created
+        const relContainers = containers.properties.querySelectorAll('div[data-relation-db]');
+        if (relContainers.length === 0) return;
 
-        for (const input of relInputs) {
-            const relDbId = input.dataset.relationDb;
+        for (const container of relContainers) {
+            const relDbId = container.dataset.relationDb;
+            // The inputId was derived; we can reconstruct or look inside.
+            // In renderSaveForm we didn't set ID on container but on children.
+            // But we need the ID for the hidden input. 
+            // The container.id is `container-input-{prop.id}`.
+            const inputId = container.id.replace('container-', '');
+
             try {
-                // Resolve relation DB ID to Data Source ID (no stored dataSourceId for relations usually, so fetch)
+                // Resolve relation DB ID to Data Source ID
                 const pages = await fetchDatabasePages(state.notionToken, relDbId);
-                input.innerHTML = `<option value="">Select...</option>`;
-                pages.forEach(p => {
-                    // Try to find title
+
+                const options = pages.map(p => {
                     const titleProp = Object.values(p.properties).find(p => p.type === 'title');
                     const title = titleProp?.title[0]?.plain_text || 'Untitled';
-                    input.add(new Option(title, p.id));
+                    return {
+                        label: title,
+                        value: p.id,
+                        icon: p.icon // Pass icon object
+                    };
                 });
+
+                container.innerHTML = ''; // Clear "Loading..."
+                createCustomSelect({
+                    container: container,
+                    inputId: inputId,
+                    options: options,
+                    isMulti: false, // Relations are usually single page unless mapped otherwise? 
+                    // Actually relations can be multi. But let's stick to single to map safely for now or check config?
+                    // Standard relation property can be has_more/etc. 
+                    // Code allows `[{id: val}]` which is single. Let's keep single for simplicity unless requested.
+                    allowCreate: false,
+                    initialValue: ''
+                });
+
             } catch (e) {
-                input.innerHTML = `<option value="">Error loading items</option>`;
+                container.innerHTML = `<div style="color:red; font-size:11px;">Error loading items</div>`;
                 console.error(e);
             }
         }
@@ -609,12 +691,40 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 const el = document.getElementById(`input-${prop.id}`);
                 if (!el) return;
-                const val = (el.type === 'checkbox') ? el.checked : el.value;
-                if (!val && val !== false) return;
 
-                if (prop.type === 'select') properties[prop.id] = { select: { name: val } };
-                else if (prop.type === 'multi_select') properties[prop.id] = { multi_select: [{ name: val }] };
-                else if (prop.type === 'relation') properties[prop.id] = { relation: [{ id: val }] };
+                let val;
+                if (el.type === 'checkbox') {
+                    val = el.checked;
+                } else if (el.dataset.isCustomJson) {
+                    // Custom Multi-Select returns JSON array
+                    try {
+                        val = JSON.parse(el.value);
+                    } catch (e) { val = []; }
+                } else {
+                    val = el.value;
+                }
+
+                // Skip if empty (different checks for strict types)
+                if (val === '' || val === null || (Array.isArray(val) && val.length === 0)) return;
+                // Exception: Checkbox false is valid? Usually Notion checkbox false is default so maybe skip?
+                if (prop.type === 'checkbox' && val === false) return;
+
+                if (prop.type === 'select') {
+                    // Select allows single string
+                    properties[prop.id] = { select: { name: val } };
+                }
+                else if (prop.type === 'multi_select') {
+                    // Multi Select expects objects
+                    // Ensure val is array
+                    const vals = Array.isArray(val) ? val : [val];
+                    properties[prop.id] = { multi_select: vals.map(v => ({ name: v })) };
+                }
+                else if (prop.type === 'relation') {
+                    // Relation expects array of IDs
+                    // Our custom select might return single ID string for now
+                    const vals = Array.isArray(val) ? val : [val];
+                    properties[prop.id] = { relation: vals.map(id => ({ id: id })) };
+                }
                 else if (prop.type === 'checkbox') properties[prop.id] = { checkbox: val };
                 else if (prop.type === 'date') {
                     // Notion expects ISO 8601 with timezone, e.g. "2020-08-12T02:12:33.231Z"
@@ -687,7 +797,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             containers.status.save.textContent = 'Saved!';
             containers.status.save.className = 'status success';
-            setTimeout(() => window.close(), 1500);
+            containers.status.save.textContent = 'Saved!';
+            containers.status.save.className = 'status success';
+            setTimeout(() => {
+                // Return to dashboard instead of closing
+                showView('dashboard');
+                // Optional: Clear form or reset logic if needed, but showView handles hiding
+            }, 1000);
 
         } catch (e) {
             console.error(e);
@@ -826,7 +942,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 'Notion-Version': '2025-09-03',
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ page_size: 25 })
+            body: JSON.stringify({
+                page_size: 100,
+                sorts: [{ timestamp: 'last_edited_time', direction: 'descending' }]
+            })
         });
         if (!res.ok) throw new Error(`API Error ${res.status}`);
         const data = await res.json();
@@ -872,4 +991,225 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }, { offset: Number.NEGATIVE_INFINITY }).element;
     }
+
+    // --- Custom Select Component ---
+    function createCustomSelect({ container, inputId, options, isMulti, allowCreate, initialValue }) {
+        // State
+        let selectedValues = [];
+        if (initialValue) {
+            if (Array.isArray(initialValue)) selectedValues = initialValue;
+            else selectedValues = [initialValue];
+        } else {
+            selectedValues = [];
+        }
+
+        // DOM Structure
+        // <div class="custom-select-container">
+        //    <input type="hidden" id="inputId" ...>
+        //    <div class="select-trigger"></div>
+        //    <div class="select-dropdown">
+        //       <input class="select-search">
+        //       <div class="options-list"></div>
+        //    </div>
+        // </div>
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'custom-select-container';
+
+        const hiddenInput = document.createElement('input');
+        hiddenInput.type = 'hidden';
+        hiddenInput.id = inputId;
+        if (isMulti) hiddenInput.dataset.isCustomJson = 'true';
+        wrapper.appendChild(hiddenInput);
+
+        const trigger = document.createElement('div');
+        trigger.className = 'select-trigger';
+        wrapper.appendChild(trigger);
+
+        const dropdown = document.createElement('div');
+        dropdown.className = 'select-dropdown';
+
+        const searchInput = document.createElement('input');
+        searchInput.type = 'text';
+        searchInput.className = 'select-search';
+        searchInput.placeholder = allowCreate ? "Search or create..." : "Search...";
+        dropdown.appendChild(searchInput);
+
+        const optionsList = document.createElement('div');
+        optionsList.className = 'options-list';
+        dropdown.appendChild(optionsList);
+
+        wrapper.appendChild(dropdown);
+        container.appendChild(wrapper);
+
+        // Helper: Render Trigger
+        const renderTrigger = () => {
+            trigger.innerHTML = '';
+
+            if (selectedValues.length === 0) {
+                return; // CSS :empty content handles placeholder
+            }
+
+            if (isMulti) {
+                selectedValues.forEach(val => {
+                    const chip = document.createElement('span');
+                    chip.className = 'tag-chip';
+
+                    // Find option for color/display?
+                    const opt = options.find(o => o.value === val);
+                    chip.textContent = opt ? opt.label : val;
+
+                    const x = document.createElement('span');
+                    x.className = 'remove-tag';
+                    x.textContent = '×';
+                    x.onclick = (e) => {
+                        e.stopPropagation();
+                        removeValue(val);
+                    };
+                    chip.appendChild(x);
+                    trigger.appendChild(chip);
+                });
+            } else {
+                const val = selectedValues[0];
+                const opt = options.find(o => o.value === val);
+                if (opt && opt.icon) {
+                    // Render icon
+                    const iconHtml = renderIcon(opt.icon);
+                    trigger.innerHTML = `<div style="display:flex;align-items:center;gap:6px;">${iconHtml} <span>${opt.label}</span></div>`;
+                } else {
+                    trigger.textContent = opt ? opt.label : val;
+                }
+            }
+
+            // Update Hidden Input
+            if (isMulti) hiddenInput.value = JSON.stringify(selectedValues);
+            else hiddenInput.value = selectedValues[0] || '';
+        };
+
+        const renderOptions = (filter = '') => {
+            optionsList.innerHTML = '';
+            const lowerFilter = filter.toLowerCase();
+
+            // Existing Options
+            const filtered = options.filter(o => o.label.toLowerCase().includes(lowerFilter));
+
+            filtered.forEach(opt => {
+                const div = document.createElement('div');
+                div.className = 'option-item';
+                if (selectedValues.includes(opt.value)) div.classList.add('selected');
+
+                const iconHtml = renderIcon(opt.icon);
+                div.innerHTML = `${iconHtml}<span>${opt.label}</span>`;
+
+                div.onclick = () => {
+                    toggleValue(opt.value);
+                    if (!isMulti) closeDropdown();
+                };
+                optionsList.appendChild(div);
+            });
+
+            // Create Option
+            if (allowCreate && filter && !filtered.find(o => o.label.toLowerCase() === lowerFilter)) {
+                const div = document.createElement('div');
+                div.className = 'option-item';
+                div.innerHTML = `<span>Create "<b>${filter}</b>"</span>`;
+                div.onclick = () => {
+                    addValue(filter); // Use text as value
+                    closeDropdown();
+                };
+                optionsList.appendChild(div);
+            }
+
+            if (filtered.length === 0 && (!allowCreate || !filter)) {
+                const div = document.createElement('div');
+                div.style.padding = '8px';
+                div.style.color = '#999';
+                div.style.fontSize = '12px';
+                div.textContent = 'No results';
+                optionsList.appendChild(div);
+            }
+        };
+
+        const renderIcon = (icon) => {
+            if (!icon) return '';
+            if (icon.type === 'emoji') return `<span class="option-icon">${icon.emoji}</span>`;
+            if (icon.type === 'external' || icon.type === 'file') {
+                const url = icon.external?.url || icon.file?.url;
+                return `<img src="${url}" class="option-icon">`;
+            }
+            return '';
+        };
+
+        // Actions
+        const addValue = (val) => {
+            if (isMulti) {
+                if (!selectedValues.includes(val)) selectedValues.push(val);
+            } else {
+                selectedValues = [val];
+            }
+            renderTrigger();
+            searchInput.value = '';
+            renderOptions();
+        };
+
+        const removeValue = (val) => {
+            selectedValues = selectedValues.filter(v => v !== val);
+            renderTrigger();
+        };
+
+        const toggleValue = (val) => {
+            if (selectedValues.includes(val)) {
+                if (isMulti) removeValue(val);
+            } else {
+                addValue(val);
+            }
+        };
+
+        const openDropdown = () => {
+            // Close others
+            document.querySelectorAll('.select-dropdown.open').forEach(el => el.classList.remove('open'));
+            dropdown.classList.add('open');
+            searchInput.focus();
+            renderOptions(searchInput.value);
+        };
+
+        const closeDropdown = () => {
+            dropdown.classList.remove('open');
+        };
+
+        // Event Listeners
+        trigger.onclick = (e) => {
+            e.stopPropagation();
+            if (dropdown.classList.contains('open')) closeDropdown();
+            else openDropdown();
+        };
+
+        dropdown.onclick = (e) => e.stopPropagation();
+
+        searchInput.addEventListener('input', (e) => {
+            renderOptions(e.target.value);
+        });
+
+        searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                if (allowCreate && searchInput.value) {
+                    // Check if exact match exists, if so select it
+                    const exact = options.find(o => o.label.toLowerCase() === searchInput.value.toLowerCase());
+                    if (exact) toggleValue(exact.value);
+                    else addValue(searchInput.value);
+
+                    if (!isMulti) closeDropdown();
+                }
+            }
+        });
+
+        // Click outside to close (handled by showView clearing, and global listener below)
+        document.addEventListener('click', (e) => {
+            if (!wrapper.contains(e.target)) closeDropdown();
+        });
+
+        // Init
+        renderTrigger();
+    }
+
 });
