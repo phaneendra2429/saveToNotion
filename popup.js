@@ -28,7 +28,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         validateDb: document.getElementById('btn-validate-db'),
         cancelAdd: document.getElementById('btn-cancel-add'),
         saveConfig: document.getElementById('btn-save-config'),
-        savePage: document.getElementById('btn-save-page')
+        saveConfig: document.getElementById('btn-save-config'),
+        savePage: document.getElementById('btn-save-page'),
+        refreshPage: document.getElementById('btn-refresh-page')
     };
 
     // Inputs & Lists
@@ -96,7 +98,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     btns.saveConfig.addEventListener('click', handleSaveConfig);
     btns.saveConfig.addEventListener('click', handleSaveConfig);
+    btns.saveConfig.addEventListener('click', handleSaveConfig);
     btns.savePage.addEventListener('click', handleSavePage);
+    btns.refreshPage.addEventListener('click', () => {
+        if (activeDbIndex !== -1) openSaveForm(activeDbIndex);
+    });
 
     // Icon Preview Listener
     inputs.manualIcon.addEventListener('input', () => {
@@ -140,6 +146,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (viewName === 'dashboard') {
             btns.home.classList.add('hidden');
             renderDashboard();
+        }
+
+        if (viewName === 'save') {
+            btns.refreshPage.classList.remove('hidden');
+        } else {
+            btns.refreshPage.classList.add('hidden');
         }
     }
 
@@ -570,10 +582,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 dateContainer.style.display = 'flex';
                 dateContainer.style.gap = '8px';
 
-                input = document.createElement('input');
-                input.type = 'datetime-local';
-                input.id = inputId;
-                input.style.flex = '1';
+                const dateInput = document.createElement('input');
+                dateInput.type = 'datetime-local';
+                dateInput.id = inputId;
+                dateInput.style.flex = '1';
 
                 const btnToday = document.createElement('button');
                 btnToday.textContent = 'Today';
@@ -589,13 +601,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     // Local time adjustment manually to match YYYY-MM-DDTHH:mm
                     const offset = now.getTimezoneOffset() * 60000;
                     const localIso = new Date(now.getTime() - offset).toISOString().slice(0, 16);
-                    input.value = localIso;
+                    dateInput.value = localIso;
                 };
 
-                dateContainer.appendChild(input);
+                dateContainer.appendChild(dateInput);
                 dateContainer.appendChild(btnToday);
                 div.appendChild(dateContainer);
-                // We appended container, so we skip standard append below
+
+                // Do not assign to 'input' so the outer code doesn't append it again
                 input = null;
             } else {
                 input = document.createElement('input');
